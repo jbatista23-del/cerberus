@@ -1,0 +1,1267 @@
+#define MyAppName "Cerberus"
+#define MyAppVersion "3.0.0"
+[Setup]
+AppId={{A5BFAAB4-04B9-4B5D-8E88-CEB3F3E3C330}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppPublisher=Cerberus Project
+DefaultDirName={autopf}\Cerberus
+DefaultGroupName=Cerberus
+OutputDir=installer_out
+OutputBaseFilename=CerberusSetup
+UninstallDisplayIcon={app}\Cerberus.exe
+PrivilegesRequired=admin
+ArchitecturesInstallIn64BitMode=x64
+WizardStyle=modern
+Compression=lzma2
+SolidCompression=yes
+[Languages]
+Name: "brazilianportuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+[Tasks]
+Name: "desktopicon"; Description: "Criar atalho na área de trabalho"; GroupDescription: "Atalhos:"; Flags: unchecked
+Name: "startup"; Description: "Iniciar com o Windows"; GroupDescription: "Opções:"; Flags: unchecked
+[Files]
+Source: "dist\Cerberus.exe"; DestDir: "{app}"; Flags: ignoreversion
+[Icons]
+Name: "{group}\Cerberus"; Filename: "{app}\Cerberus.exe"
+Name: "{autodesktop}\Cerberus"; Filename: "{app}\Cerberus.exe"; Tasks: desktopicon
+[Run]
+Filename: "{app}\Cerberus.exe"; Description: "Iniciar Cerberus"; Flags: postinstall nowait skipifsilent
+
+# Cerberus 3.0 — Windows
+
+Interface Windows redesenhada para o motor heurístico original Cerberus 2.0.
+
+## Importante
+Este protótipo é uma ferramenta complementar de triagem de arquivos. Não é um antivírus completo, não possui driver/filtro de sistema de arquivos, não inspeciona memória/processos/rede e não substitui o Microsoft Defender. As regras heurísticas podem gerar falsos positivos e não detectam todo malware.
+
+## Executar em desenvolvimento
+Windows 10/11, Python 3.10+:
+
+```powershell
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
+python app.py
+```
+
+## Gerar instalador sem instalar Python no computador de destino
+1. Envie esta pasta para um repositório GitHub.
+2. Execute a ação **Build Cerberus for Windows** na aba Actions.
+3. Baixe o artefato **Cerberus-Windows-Installer**.
+4. Execute `CerberusSetup.exe` no Windows.
+
+O processo de compilação acontece em um runner Windows do GitHub; o usuário final não precisa instalar Python. Para publicar uma versão, crie uma tag `v3.0.0`.
+
+## Limitações desta entrega
+O pacote fonte contém o instalador automatizado, mas o `.exe` final ainda precisa ser compilado e testado em Windows. A assinatura digital de código não está incluída; por isso o SmartScreen pode exibir aviso para um executável ainda não reconhecido.
+
+customtkinter>=5.2.2,<6
+pyinstaller>=6.10,<7
+
+from __future__ import annotations
+import os, sys, threading, queue, time
+from pathlib import Path
+from datetime import datetime
+import customtkinter as ctk
+from tkinter import filedialog, messagebox
+import cerberus_engine as engine
+
+APP_NAME = "CERBERUS"
+BG = "#0b1220"; PANEL = "#111c2e"; PANEL2 = "#17243a"; TEXT = "#e5edf8"; MUTED = "#91a3bb"; GREEN = "#19b77a"; RED = "#ef6262"; AMBER = "#e6a23c"
+
+class CerberusApp(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title("Cerberus | Segurança de arquivos")
+        self.geometry("1120x740"); self.minsize(940, 640); self.configure(fg_color=BG)
+        ctk.set_appearance_mode("dark"); ctk.set_default_color_theme("green")
+        self.cfg = engine.carregar_config(); self.events = queue.Queue(); self.monitor = engine.Monitor(self.cfg, lambda t, **d: self.events.put((t,d)))
+        self.findings = {}; self.paused = False; self.total = 0; self.last_scan = "Aguardando primeira verificação"; self._build()
+        self.protocol("WM_DELETE_WINDOW", self._close)
+        self.monitor.iniciar(); self.after(250, self._poll)
+
+    def _build(self):
+        self.grid_columnconfigure(1, weight=1); self.grid_rowconfigure(0, weight=1)
+        side=ctk.CTkFrame(self,width=220,corner_radius=0,fg_color="#0e1929"); side.grid(row=0,column=0,sticky="nsew"); side.grid_propagate(False)
+        ctk.CTkLabel(side,text="◈  CERBERUS",font=ctk.CTkFont(size=24,weight="bold"),text_color=TEXT).pack(anchor="w",padx=22,pady=(28,4))
+        ctk.CTkLabel(side,text="PROTEÇÃO DE ARQUIVOS",font=ctk.CTkFont(size=10,weight="bold"),text_color=MUTED).pack(anchor="w",padx=24,pady=(0,28))
+        self.nav={}
+        for key,label in [("dashboard","▦   Visão geral"),("threats","⚑   Detecções"),("quarantine","▣   Quarentena"),("settings","⚙   Configurações"),("logs","≡   Atividade")]:
+            b=ctk.CTkButton(side,text=label,anchor="w",height=42,corner_radius=9,fg_color="transparent",hover_color=PANEL2,text_color=TEXT,command=lambda k=key:self.show_page(k)); b.pack(fill="x",padx=12,pady=3); self.nav[key]=b
+        ctk.CTkLabel(side,text="CERBERUS 3.0 • WINDOWS\nProteção complementar; não substitui\no Microsoft Defender.",justify="left",text_color=MUTED,font=ctk.CTkFont(size=10)).pack(side="bottom",anchor="w",padx=18,pady=20)
+        self.content=ctk.CTkFrame(self,fg_color=BG,corner_radius=0); self.content.grid(row=0,column=1,sticky="nsew",padx=26,pady=24); self.content.grid_columnconfigure(0,weight=1); self.content.grid_rowconfigure(1,weight=1)
+        self.header=ctk.CTkFrame(self.content,fg_color="transparent"); self.header.grid(row=0,column=0,sticky="ew",pady=(0,18)); self.header.grid_columnconfigure(0,weight=1)
+        self.page_title=ctk.CTkLabel(self.header,text="Visão geral",font=ctk.CTkFont(size=27,weight="bold"),text_color=TEXT); self.page_title.grid(row=0,column=0,sticky="w")
+        self.status=ctk.CTkLabel(self.header,text="●  INICIALIZANDO",text_color=GREEN,font=ctk.CTkFont(size=12,weight="bold")); self.status.grid(row=0,column=1,sticky="e")
+        self.body=ctk.CTkFrame(self.content,fg_color="transparent"); self.body.grid(row=1,column=0,sticky="nsew"); self.body.grid_columnconfigure(0,weight=1); self.show_page("dashboard")
+
+    def _clear(self):
+        for w in self.body.winfo_children(): w.destroy()
+
+    def _card(self,parent,title,value,sub,accent=GREEN):
+        c=ctk.CTkFrame(parent,fg_color=PANEL,corner_radius=14); c.grid_columnconfigure(0,weight=1)
+        ctk.CTkLabel(c,text=title.upper(),text_color=MUTED,font=ctk.CTkFont(size=10,weight="bold")).grid(row=0,column=0,sticky="w",padx=17,pady=(15,4))
+        ctk.CTkLabel(c,text=value,text_color=accent,font=ctk.CTkFont(size=25,weight="bold")).grid(row=1,column=0,sticky="w",padx=17)
+        ctk.CTkLabel(c,text=sub,text_color=MUTED,font=ctk.CTkFont(size=11)).grid(row=2,column=0,sticky="w",padx=17,pady=(2,15)); return c
+
+    def show_page(self,key):
+        self._clear(); titles={"dashboard":"Visão geral","threats":"Detecções","quarantine":"Quarentena","settings":"Configurações","logs":"Atividade"}; self.page_title.configure(text=titles[key])
+        for k,b in self.nav.items(): b.configure(fg_color=PANEL2 if k==key else "transparent")
+        if key=="dashboard": self._dashboard()
+        elif key=="threats": self._threats()
+        elif key=="quarantine": self._quarantine()
+        elif key=="settings": self._settings()
+        else: self._logs()
+
+    def _dashboard(self):
+        hero=ctk.CTkFrame(self.body,fg_color=PANEL,corner_radius=16); hero.grid(row=0,column=0,sticky="ew",pady=(0,16)); hero.grid_columnconfigure(0,weight=1)
+        ctk.CTkLabel(hero,text="Seu computador está sob monitoramento",text_color=TEXT,font=ctk.CTkFont(size=19,weight="bold")).grid(row=0,column=0,sticky="w",padx=22,pady=(20,4))
+        ctk.CTkLabel(hero,text="O Cerberus verifica arquivos nas pastas selecionadas e sinaliza comportamentos suspeitos.",text_color=MUTED,wraplength=690).grid(row=1,column=0,sticky="w",padx=22,pady=(0,16))
+        actions=ctk.CTkFrame(hero,fg_color="transparent"); actions.grid(row=2,column=0,sticky="w",padx=18,pady=(0,18))
+        ctk.CTkButton(actions,text="Executar verificação completa",command=self.scan_now,height=38).pack(side="left",padx=4)
+        ctk.CTkButton(actions,text="Analisar uma pasta…",command=self.scan_folder,fg_color=PANEL2,hover_color="#263955",height=38).pack(side="left",padx=4)
+        cards=ctk.CTkFrame(self.body,fg_color="transparent"); cards.grid(row=1,column=0,sticky="ew"); cards.grid_columnconfigure((0,1,2),weight=1)
+        self._card(cards,"Arquivos suspeitos",str(len(self.findings)),"Aguardando revisão",RED if self.findings else GREEN).grid(row=0,column=0,sticky="ew",padx=(0,8))
+        self._card(cards,"Pastas monitoradas",str(len(self.cfg['pastas'])),"Locais configurados").grid(row=0,column=1,sticky="ew",padx=8)
+        self._card(cards,"Última atividade",self.last_scan[-8:] if len(self.last_scan)>8 else "—",self.last_scan,AMBER).grid(row=0,column=2,sticky="ew",padx=(8,0))
+        recent=ctk.CTkFrame(self.body,fg_color=PANEL,corner_radius=14); recent.grid(row=2,column=0,sticky="nsew",pady=16); recent.grid_columnconfigure(0,weight=1)
+        ctk.CTkLabel(recent,text="ATIVIDADE RECENTE",text_color=MUTED,font=ctk.CTkFont(size=10,weight="bold")).grid(row=0,column=0,sticky="w",padx=18,pady=15)
+        ctk.CTkLabel(recent,text="Consulte Detecções para revisar arquivos sinalizados ou Atividade para ver o registro completo.",text_color=TEXT,wraplength=760).grid(row=1,column=0,sticky="w",padx=18,pady=(0,18))
+
+    def _threats(self):
+        box=ctk.CTkScrollableFrame(self.body,fg_color=PANEL,corner_radius=14); box.pack(fill="both",expand=True)
+        if not self.findings: ctk.CTkLabel(box,text="Nenhuma detecção pendente",text_color=GREEN,font=ctk.CTkFont(size=18,weight="bold")).pack(pady=50); return
+        for fid,d in list(self.findings.items()):
+            row=ctk.CTkFrame(box,fg_color=PANEL2,corner_radius=10); row.pack(fill="x",padx=8,pady=5)
+            ctk.CTkLabel(row,text=f"{d['nivel']}  •  {Path(d['caminho']).name}",text_color=RED if d['nivel']=='ALTO' else AMBER,font=ctk.CTkFont(weight="bold")).pack(anchor="w",padx=12,pady=(10,2))
+            ctk.CTkLabel(row,text=d['caminho']+"\n"+"; ".join(d['motivos']),text_color=MUTED,wraplength=720,justify="left").pack(anchor="w",padx=12,pady=3)
+            bar=ctk.CTkFrame(row,fg_color="transparent"); bar.pack(anchor="e",padx=8,pady=8)
+            ctk.CTkButton(bar,text="Quarentenar",width=110,command=lambda i=fid:self.move_quarantine(i)).pack(side="left",padx=3)
+            ctk.CTkButton(bar,text="Marcar como permitido",width=150,fg_color=PANEL,command=lambda i=fid:self.ignore(i)).pack(side="left",padx=3)
+
+    def _quarantine(self):
+        box=ctk.CTkScrollableFrame(self.body,fg_color=PANEL,corner_radius=14); box.pack(fill="both",expand=True)
+        items=engine.listar_quarentena()
+        if not items: ctk.CTkLabel(box,text="A quarentena está vazia",text_color=GREEN).pack(pady=50); return
+        for item in items:
+            row=ctk.CTkFrame(box,fg_color=PANEL2,corner_radius=10); row.pack(fill="x",padx=8,pady=5)
+            ctk.CTkLabel(row,text=item.get("original","Arquivo"),text_color=TEXT,wraplength=680).pack(anchor="w",padx=12,pady=(10,2))
+            ctk.CTkLabel(row,text=item.get("data",""),text_color=MUTED).pack(anchor="w",padx=12)
+            bar=ctk.CTkFrame(row,fg_color="transparent"); bar.pack(anchor="e",padx=8,pady=8)
+            ctk.CTkButton(bar,text="Restaurar",width=100,command=lambda q=item['id']:self.restore(q)).pack(side="left",padx=3)
+            ctk.CTkButton(bar,text="Excluir",width=80,fg_color="#7f3038",hover_color="#a43e48",command=lambda q=item['id']:self.delete_quarantine(q)).pack(side="left",padx=3)
+
+    def _settings(self):
+        card=ctk.CTkFrame(self.body,fg_color=PANEL,corner_radius=14); card.pack(fill="both",expand=True,padx=1)
+        ctk.CTkLabel(card,text="Pastas monitoradas",text_color=TEXT,font=ctk.CTkFont(size=16,weight="bold")).pack(anchor="w",padx=18,pady=(18,8))
+        self.folderbox=ctk.CTkTextbox(card,height=150,fg_color=PANEL2,text_color=TEXT); self.folderbox.pack(fill="x",padx=18); self.folderbox.insert("1.0","\n".join(self.cfg['pastas']))
+        ctk.CTkButton(card,text="Adicionar pasta",command=self.add_folder).pack(anchor="w",padx=18,pady=8)
+        self.interval=ctk.StringVar(value=str(self.cfg.get('rapido',30)))
+        ctk.CTkLabel(card,text="Intervalo entre verificações (segundos)",text_color=MUTED).pack(anchor="w",padx=18,pady=(12,3))
+        ctk.CTkEntry(card,textvariable=self.interval,width=140).pack(anchor="w",padx=18)
+        self.autostart=ctk.BooleanVar(value=engine.autostart_ativo() if sys.platform=='win32' else False)
+        ctk.CTkCheckBox(card,text="Iniciar com o Windows (usuário atual)",variable=self.autostart).pack(anchor="w",padx=18,pady=14)
+        ctk.CTkButton(card,text="Salvar configurações",command=self.save_settings).pack(anchor="w",padx=18,pady=(4,18))
+        ctk.CTkLabel(card,text="As detecções são heurísticas e podem gerar falsos positivos. Mantenha o Microsoft Defender ativo.",text_color=AMBER,wraplength=750).pack(anchor="w",padx=18,pady=(0,16))
+
+    def _logs(self):
+        t=ctk.CTkTextbox(self.body,fg_color=PANEL,text_color=TEXT); t.pack(fill="both",expand=True)
+        try: t.insert("1.0",engine.ARQ_LOG.read_text(encoding="utf-8")[-50000:])
+        except OSError: t.insert("1.0","Nenhum registro disponível.")
+        t.configure(state="disabled")
+
+    def _poll(self):
+        try:
+            while True:
+                typ,d=self.events.get_nowait()
+                if typ=="achado":
+                    key=f"{time.time_ns()}"; self.findings[key]=d
+                    self.status.configure(text="●  ATENÇÃO: ARQUIVO SUSPEITO",text_color=RED)
+                elif typ=="ciclo": self.last_scan=f"{d['hora']} • {d['analisados']} arquivos"; self.total=d['analisados']
+        except queue.Empty: pass
+        self.after(500,self._poll)
+
+    def scan_now(self): self.monitor.varredura_completa(); self._log("Verificação completa solicitada pelo usuário.")
+    def scan_folder(self):
+        p=filedialog.askdirectory(title="Selecione uma pasta para analisar")
+        if not p:return
+        def work():
+            self.monitor.log(f"Análise manual: {p}")
+            files=(Path(d)/n for d,_,ns in os.walk(p) for n in ns)
+            self.monitor.analisar_lista(files,marcar_vistos=False); self.monitor.log(f"Análise manual concluída: {p}")
+        threading.Thread(target=work,daemon=True).start()
+    def move_quarantine(self,key):
+        d=self.findings.get(key)
+        if not d:return
+        if not messagebox.askyesno("Confirmar quarentena",f"Mover este arquivo para a quarentena?\n\n{d['caminho']}\n\nO arquivo será movido, não apagado."):return
+        try: engine.quarentenar(d['caminho'],d['motivos']); self.findings.pop(key,None); self.show_page('threats')
+        except OSError as e: messagebox.showerror("Cerberus",str(e))
+    def ignore(self,key):
+        d=self.findings.pop(key,None)
+        if d:self.cfg['ignorados'].append(d['caminho']); engine.salvar_config(self.cfg); self.show_page('threats')
+    def restore(self,q):
+        try: engine.restaurar(q); self.show_page('quarantine')
+        except Exception as e: messagebox.showerror("Cerberus",str(e))
+    def delete_quarantine(self,q):
+        if messagebox.askyesno("Excluir definitivamente","Esta ação não pode ser desfeita. Excluir o arquivo?"):
+            engine.excluir_quarentena(q); self.show_page('quarantine')
+    def add_folder(self):
+        p=filedialog.askdirectory()
+        if p:
+            lines=[x for x in self.folderbox.get('1.0','end').splitlines() if x.strip()]
+            if p not in lines:self.folderbox.insert('end',p+'\n')
+    def save_settings(self):
+        try: seconds=max(10,int(self.interval.get()))
+        except ValueError: messagebox.showerror("Configurações","Informe um intervalo válido."); return
+        folders=[x.strip() for x in self.folderbox.get('1.0','end').splitlines() if x.strip() and Path(x.strip()).is_dir()]
+        if not folders: messagebox.showerror("Configurações","Adicione ao menos uma pasta existente."); return
+        self.cfg['pastas']=folders; self.cfg['rapido']=seconds; engine.salvar_config(self.cfg); self.monitor.cfg=self.cfg
+        if sys.platform=='win32':
+            try: engine.definir_autostart(bool(self.autostart.get()))
+            except OSError as e: messagebox.showerror("Inicialização",str(e)); return
+        self.monitor.varredura_completa(); messagebox.showinfo("Cerberus","Configurações salvas.")
+    def _log(self,msg): engine.gravar_log(msg)
+    def _close(self):
+        self.monitor.parar(); self.destroy()
+
+if __name__=='__main__':
+    app=CerberusApp(); app.mainloop()
+
+# PyInstaller spec for Cerberus Windows desktop application
+from PyInstaller.utils.hooks import collect_all
+ctk_datas, ctk_binaries, ctk_hidden = collect_all('customtkinter')
+a = Analysis(['app.py'], pathex=[], binaries=ctk_binaries, datas=ctk_datas,
+             hiddenimports=ctk_hidden + ['tkinter','_tkinter'], hookspath=[], hooksconfig={}, runtime_hooks=[], excludes=[], noarchive=False)
+pyz = PYZ(a.pure)
+exe = EXE(pyz, a.scripts, a.binaries, a.datas, [], name='Cerberus',
+          debug=False, bootloader_ignore_signals=False, strip=False, upx=True,
+          console=False, disable_windowed_traceback=False, argv_emulation=False,
+          target_arch=None, codesign_identity=None, entitlements_file=None,
+          icon='assets/cerberus.ico' if __import__('os').path.exists('assets/cerberus.ico') else None)
+
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+CERBERUS 2.0 - vigia de arquivos suspeitos (uso defensivo / educacional).
+
+  - Verifica a cada 30 s (configuravel) todo arquivo novo ou modificado
+    nas pastas vigiadas e faz uma varredura completa a cada 60 min.
+  - Interface grafica com lista de ameacas, quarentena, configuracoes e log.
+  - Não precisa de nenhuma biblioteca extra: so Python 3.8+ (ou o .exe pronto).
+
+Modos:
+    python cerberus.py                  abre a janela
+    python cerberus.py --minimizado     abre já minimizado (usado na inicialização)
+    python cerberus.py --sem-janela     roda so no terminal
+    python cerberus.py --escanear PATH  analisa uma pasta/arquivo e sai
+
+IMPORTANTE: heuristicas apontam INDICIOS, não substituem um antivirus de verdade
+(Microsoft Defender, ClamAV...). Falsos positivos sao esperados. Nada e apagado
+sozinho: arquivos suspeitos so vao para a quarentena se voce confirmar.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import queue
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import uuid
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Iterable, List, NamedTuple, Optional, Tuple
+
+APP = "Cerberus"
+VERSAO = "2.0"
+PORTA_INSTANCIA = 48765
+
+
+# --------------------------------------------------------------------------
+# Pastas de dados / configuracao
+# --------------------------------------------------------------------------
+def dizer(*args, **kw) -> None:
+    """print() que nunca quebra (em modo sem console, stdout não existe)."""
+    try:
+        print(*args, **kw)
+    except Exception:
+        pass
+
+
+def pasta_dados() -> Path:
+    if sys.platform == "win32":
+        base = Path(os.environ.get("APPDATA", str(Path.home())))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share")))
+    p = base / APP
+    p.mkdir(parents=True, exist_ok=True)
+    return p
+
+
+DADOS = pasta_dados()
+DIR_QUAR = DADOS / "quarentena"
+DIR_QUAR.mkdir(exist_ok=True)
+ARQ_CFG = DADOS / "config.json"
+ARQ_LOG = DADOS / "cerberus.log"
+
+PADRAO_CFG = {
+    "pastas": [],
+    "rapido": 30,          # segundos entre checagens de arquivos novos
+    "completa_min": 60,    # minutos entre varreduras completas
+    "hashes": "",          # arquivo .txt com SHA-256 de malwares conhecidos
+    "popup": True,         # pergunta o que fazer quando achar algo grave
+    "ignorados": [],
+    "primeira_vez": True,
+}
+
+
+def pastas_padrao() -> List[str]:
+    home = Path.home()
+    cands = [home / "Downloads", home / "Desktop", home / "storage" / "downloads"]
+    ok = [str(p) for p in cands if p.is_dir()]
+    return ok or [str(home / "Downloads")]
+
+
+def carregar_config() -> dict:
+    cfg = dict(PADRAO_CFG)
+    try:
+        cfg.update(json.loads(ARQ_CFG.read_text(encoding="utf-8")))
+    except (OSError, ValueError):
+        pass
+    cfg["ignorados"] = list(cfg.get("ignorados", []))
+    cfg["pastas"] = list(cfg.get("pastas") or pastas_padrao())
+    return cfg
+
+
+def salvar_config(cfg: dict) -> None:
+    try:
+        ARQ_CFG.write_text(json.dumps(cfg, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Motor de detecção
+# --------------------------------------------------------------------------
+EXT_EXECUTAVEIS = {
+    ".exe", ".scr", ".bat", ".cmd", ".com", ".pif", ".vbs", ".vbe", ".js", ".jse",
+    ".wsf", ".ps1", ".msi", ".jar", ".sh", ".apk", ".dll", ".lnk", ".hta", ".reg",
+}
+EXT_SCRIPTS = {".bat", ".cmd", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".ps1", ".sh", ".hta"}
+EXT_DOCUMENTOS = {
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".rtf", ".odt", ".csv",
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".txt", ".mp3", ".mp4", ".avi",
+    ".mov", ".wav", ".zip",
+}
+EXT_PARCIAIS = {".crdownload", ".part", ".tmp", ".download", ".partial"}
+PASTAS_INCOMUNS = ("temp", "tmp", "appdata", ".cache", "$recycle.bin")
+IGNORAR_PASTAS = {"node_modules", ".git", "$recycle.bin", "system volume information", "quarentena"}
+
+# (regex, descricao, nivel, so_em_scripts)
+PADROES = [
+    (rb"powershell[^\n]{0,60}-e(nc|ncodedcommand)", "PowerShell com comando codificado", "MEDIO", False),
+    (rb"eval\s*\(\s*base64_decode", "eval + base64 (web shell comum)", "MEDIO", False),
+    (rb"certutil[^\n]{0,40}-urlcache", "Download via certutil", "MEDIO", False),
+    (rb"/dev/tcp/", "Possível reverse shell", "MEDIO", False),
+    (rb"vssadmin[^\n]{0,20}delete\s+shadows", "Apaga cópias de sombra (tipico de ransomware)", "ALTO", False),
+    (rb"CreateRemoteThread|VirtualAllocEx|WriteProcessMemory", "Funções de injeção de processo", "BAIXO", False),
+    (rb"FromBase64String", "Decodificação Base64 em script", "MEDIO", True),
+    (rb"Invoke-Expression|\bIEX\s*\(", "Execução dinamica de comandos (IEX)", "MEDIO", True),
+    (rb"WScript\.Shell", "Execução de comandos via WScript", "MEDIO", True),
+]
+# Assinatura do arquivo de teste padrao da industria (inofensivo), montada em partes.
+_EICAR = (b"X5O!P%@AP[4\\PZX54(P^)7CC)7}$" + b"EICAR-STANDARD-ANTIVIRUS-TEST-FILE" + b"!$H+H*")
+
+LIMITE_LEITURA = 2 * 1024 * 1024
+LIMITE_HASH = 300 * 1024 * 1024
+
+
+class Achado(NamedTuple):
+    nivel: str   # ALTO | MEDIO | BAIXO
+    texto: str
+
+
+def sha256_arquivo(caminho: Path) -> str:
+    h = hashlib.sha256()
+    with open(caminho, "rb") as f:
+        for bloco in iter(lambda: f.read(1024 * 1024), b""):
+            h.update(bloco)
+    return h.hexdigest()
+
+
+def entropia(dados: bytes) -> float:
+    if not dados:
+        return 0.0
+    total = len(dados)
+    soma = 0.0
+    for i in range(256):
+        c = dados.count(bytes([i]))
+        if c:
+            p = c / total
+            soma -= p * math.log2(p)
+    return soma
+
+
+def carregar_hashes(caminho: Optional[str]) -> set:
+    hashes: set = set()
+    if not caminho:
+        return hashes
+    try:
+        with open(caminho, encoding="utf-8") as f:
+            for linha in f:
+                linha = linha.strip().lower()
+                if linha and not linha.startswith("#"):
+                    hashes.add(linha.split()[0])
+    except OSError:
+        pass
+    return hashes
+
+
+def tipo_real(cabecalho: bytes) -> Optional[str]:
+    if cabecalho[:2] == b"MZ":
+        return "executável do Windows"
+    if cabecalho[:4] == b"\x7fELF":
+        return "executável do Linux"
+    if cabecalho[:4] == b"\xcf\xfa\xed\xfe":
+        return "executável do macOS"
+    return None
+
+
+def _inspecionar_zip(caminho: Path) -> List[Achado]:
+    """Olha so a lista de nomes dentro do zip. Nunca extrai nada."""
+    achados: List[Achado] = []
+    try:
+        with zipfile.ZipFile(caminho) as z:
+            infos = z.infolist()[:2000]
+    except (zipfile.BadZipFile, OSError, RuntimeError):
+        return achados
+    execs = [i for i in infos if Path(i.filename).suffix.lower() in EXT_EXECUTAVEIS]
+    if not execs:
+        return achados
+    cifrado = any(i.flag_bits & 0x1 for i in execs)
+    duplas = [i for i in execs
+              if Path(Path(i.filename).stem).suffix.lower() in EXT_DOCUMENTOS]
+    if duplas:
+        achados.append(Achado("ALTO", f"ZIP contem extensão dupla: {duplas[0].filename}"))
+    if cifrado:
+        achados.append(Achado("ALTO", "ZIP protegido por senha contendo executável"))
+    achados.append(Achado("MEDIO", f"ZIP contem executável: {execs[0].filename}"))
+    return achados
+
+
+def analisar(caminho: Path, hashes_ruins: set) -> Tuple[Optional[str], List[Achado]]:
+    """Devolve (veredito, achados). Veredito: 'ALTO', 'MEDIO' ou None."""
+    achados: List[Achado] = []
+    nome = caminho.name
+    ext = caminho.suffix.lower()
+    partes = [p.lower() for p in caminho.parts[:-1]]
+
+    # 1) Truque do caractere RLO (inverte o texto do nome: "fdp.exe" parece "exe.pdf")
+    if "\u202e" in nome:
+        achados.append(Achado("ALTO", "Nome do arquivo usa caractere invisível que inverte o texto"))
+
+    # 2) Extensão dupla (foto.jpg.exe)
+    if ext in EXT_EXECUTAVEIS and Path(caminho.stem).suffix.lower() in EXT_DOCUMENTOS:
+        achados.append(Achado("ALTO", "Extensão dupla (executável disfarcado de documento)"))
+
+    # 3) Executável em pasta temporária
+    if ext in EXT_EXECUTAVEIS and any(p in PASTAS_INCOMUNS for p in partes):
+        achados.append(Achado("MEDIO", "Executável em pasta temporária/oculta"))
+
+    # 4) Cabecalho real do arquivo x extensão anunciada
+    try:
+        with open(caminho, "rb") as f:
+            cab = f.read(16)
+    except OSError:
+        return None, achados
+    real = tipo_real(cab)
+    if real and ext in EXT_DOCUMENTOS:
+        achados.append(Achado("ALTO", f"Parece {ext[1:].upper()}, mas por dentro é um {real}"))
+
+    # 5) Hash conhecido
+    try:
+        if hashes_ruins and caminho.stat().st_size <= LIMITE_HASH:
+            if sha256_arquivo(caminho) in hashes_ruins:
+                achados.append(Achado("ALTO", "Hash corresponde a malware conhecido"))
+    except OSError:
+        pass
+
+    # 6) Conteudo (so para executaveis/scripts, para ser leve)
+    if ext in EXT_EXECUTAVEIS:
+        try:
+            with open(caminho, "rb") as f:
+                amostra = f.read(LIMITE_LEITURA)
+        except OSError:
+            amostra = b""
+        if _EICAR in amostra:
+            achados.append(Achado("ALTO", "Arquivo de teste EICAR (inofensivo, usado para testar antivirus)"))
+        eh_script = ext in EXT_SCRIPTS
+        for padrao, desc, nivel, so_script in PADROES:
+            if so_script and not eh_script:
+                continue
+            if re.search(padrao, amostra, re.IGNORECASE):
+                achados.append(Achado(nivel, desc))
+        if not eh_script and len(amostra) > 10_000 and entropia(amostra) > 7.3:
+            achados.append(Achado("BAIXO", "Entropia muito alta (compactado/criptografado)"))
+
+    # 7) Dentro de ZIPs
+    if ext == ".zip":
+        achados.extend(_inspecionar_zip(caminho))
+
+    niveis = [a.nivel for a in achados]
+    if "ALTO" in niveis:
+        return "ALTO", achados
+    if "MEDIO" in niveis or niveis.count("BAIXO") >= 2:
+        return "MEDIO", achados
+    return None, achados
+
+
+# --------------------------------------------------------------------------
+# Quarentena (move e renomeia para .quar: não da para executar por engano)
+# --------------------------------------------------------------------------
+def quarentenar(caminho: str, motivos: List[str]) -> str:
+    origem = Path(caminho)
+    qid = f"{datetime.now():%Y%m%d%H%M%S}_{uuid.uuid4().hex[:6]}"
+    try:
+        sha = sha256_arquivo(origem)
+    except OSError:
+        sha = ""
+    shutil.move(str(origem), str(DIR_QUAR / f"{qid}.quar"))
+    meta = {"id": qid, "original": str(origem), "sha256": sha, "motivos": motivos,
+            "data": f"{datetime.now():%Y-%m-%d %H:%M:%S}"}
+    (DIR_QUAR / f"{qid}.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
+    return qid
+
+
+def listar_quarentena() -> List[dict]:
+    itens = []
+    for j in sorted(DIR_QUAR.glob("*.json"), reverse=True):
+        try:
+            itens.append(json.loads(j.read_text(encoding="utf-8")))
+        except (OSError, ValueError):
+            continue
+    return itens
+
+
+def restaurar(qid: str) -> Path:
+    meta = json.loads((DIR_QUAR / f"{qid}.json").read_text(encoding="utf-8"))
+    destino = Path(meta["original"])
+    if destino.exists():
+        destino = destino.with_name(destino.name + ".restaurado")
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(DIR_QUAR / f"{qid}.quar"), str(destino))
+    (DIR_QUAR / f"{qid}.json").unlink(missing_ok=True)
+    return destino
+
+
+def excluir_quarentena(qid: str) -> None:
+    for sufixo in (".quar", ".json"):
+        try:
+            (DIR_QUAR / f"{qid}{sufixo}").unlink()
+        except OSError:
+            pass
+
+
+# --------------------------------------------------------------------------
+# Log e notificacoes
+# --------------------------------------------------------------------------
+def gravar_log(msg: str) -> str:
+    linha = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+    try:
+        if ARQ_LOG.exists() and ARQ_LOG.stat().st_size > 1_000_000:
+            ARQ_LOG.replace(ARQ_LOG.with_suffix(".old"))
+        with open(ARQ_LOG, "a", encoding="utf-8") as f:
+            f.write(linha + "\n")
+    except OSError:
+        pass
+    return linha
+
+
+def notificar(titulo: str, texto: str) -> None:
+    """Notificacao nativa quando o sistema oferece (opcional, nunca quebra)."""
+    try:
+        if shutil.which("termux-notification"):
+            subprocess.run(["termux-notification", "-t", titulo, "-c", texto], timeout=5)
+        elif shutil.which("notify-send"):
+            subprocess.run(["notify-send", titulo, texto], timeout=5)
+        elif sys.platform == "darwin":
+            subprocess.run(["osascript", "-e",
+                            f'display notification "{texto}" with title "{titulo}"'], timeout=5)
+    except Exception:
+        pass
+
+
+# --------------------------------------------------------------------------
+# Monitor (thread de fundo)
+# --------------------------------------------------------------------------
+class Monitor:
+    def __init__(self, cfg: dict, emitir: Callable[..., None]):
+        self.cfg = cfg
+        self.emitir = emitir
+        self.vistos: dict = {}
+        self.hashes: set = set()
+        self.parar_ev = threading.Event()
+        self.acordar = threading.Event()
+        self.pausado = False
+        self.thread: Optional[threading.Thread] = None
+
+    # -- controle --
+    def iniciar(self) -> None:
+        self.recarregar_hashes()
+        self.thread = threading.Thread(target=self._loop, daemon=True)
+        self.thread.start()
+
+    def parar(self) -> None:
+        self.parar_ev.set()
+        self.acordar.set()
+
+    def varredura_completa(self) -> None:
+        self.vistos.clear()
+        self.acordar.set()
+
+    def recarregar_hashes(self) -> None:
+        self.hashes = carregar_hashes(self.cfg.get("hashes"))
+
+    def log(self, msg: str) -> None:
+        self.emitir("log", msg=gravar_log(msg))
+
+    # -- trabalho --
+    def _arquivos(self) -> Iterable[Path]:
+        for pasta in list(self.cfg["pastas"]):
+            p = Path(pasta).expanduser()
+            if not p.is_dir():
+                continue
+            for dirpath, dirs, nomes in os.walk(p):
+                dirs[:] = [d for d in dirs if d.lower() not in IGNORAR_PASTAS]
+                for n in nomes:
+                    yield Path(dirpath) / n
+
+    def analisar_lista(self, arquivos: Iterable[Path], marcar_vistos: bool = True) -> Tuple[int, int]:
+        analisados = achados_n = 0
+        ignorados = set(self.cfg.get("ignorados", []))
+        for arq in arquivos:
+            if self.parar_ev.is_set():
+                break
+            try:
+                if arq.is_symlink():
+                    continue
+                st = arq.stat()
+            except OSError:
+                continue
+            if arq.suffix.lower() in EXT_PARCIAIS or str(arq) in ignorados:
+                continue
+            chave = str(arq)
+            if marcar_vistos:
+                if self.vistos.get(chave) == (st.st_mtime, st.st_size):
+                    continue
+                if time.time() - st.st_mtime < 3:   # ainda sendo gravado
+                    continue
+                self.vistos[chave] = (st.st_mtime, st.st_size)
+            veredito, achados = analisar(arq, self.hashes)
+            analisados += 1
+            if veredito:
+                achados_n += 1
+                motivos = [f"{a.nivel}: {a.texto}" for a in achados]
+                self.log(f"SUSPEITO ({veredito}): {arq}")
+                for m in motivos:
+                    self.log(f"    - {m}")
+                self.emitir("achado", caminho=chave, nivel=veredito, motivos=motivos)
+        return analisados, achados_n
+
+    def _loop(self) -> None:
+        self.log(f"{APP} {VERSAO} iniciado. Vigiando: {', '.join(self.cfg['pastas'])}")
+        ultima_completa = time.time()
+        primeira = True
+        while not self.parar_ev.is_set():
+            if not self.pausado:
+                if time.time() - ultima_completa >= self.cfg["completa_min"] * 60:
+                    self.vistos.clear()
+                    ultima_completa = time.time()
+                    primeira = True
+                if primeira:
+                    self.log("Varredura completa em andamento...")
+                try:
+                    n, s = self.analisar_lista(self._arquivos())
+                except Exception as e:  # nunca deixa a thread morrer
+                    self.log(f"Erro na varredura: {e}")
+                    n = s = 0
+                if primeira:
+                    self.log(f"Varredura completa concluída: {n} arquivos, {s} suspeitos.")
+                    primeira = False
+                self.emitir("ciclo", analisados=n, suspeitos=s, hora=f"{datetime.now():%H:%M:%S}")
+            self.acordar.wait(max(1.0, float(self.cfg["rapido"])))
+            self.acordar.clear()
+        self.log("Monitor encerrado.")
+
+
+# --------------------------------------------------------------------------
+# Iniciar com o sistema
+# --------------------------------------------------------------------------
+def comando_inicio() -> str:
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}" --minimizado'
+    py = Path(sys.executable)
+    pyw = py.with_name("pythonw.exe")
+    exe = pyw if pyw.exists() else py
+    return f'"{exe}" "{Path(__file__).resolve()}" --minimizado'
+
+
+AUTOSTART_SUPORTADO = sys.platform == "win32" or sys.platform.startswith("linux")
+_DESKTOP = Path.home() / ".config" / "autostart" / "cerberus.desktop"
+_RUNKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_ativo() -> bool:
+    try:
+        if sys.platform == "win32":
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUNKEY) as k:
+                winreg.QueryValueEx(k, APP)
+            return True
+        return _DESKTOP.exists()
+    except OSError:
+        return False
+
+
+def definir_autostart(ligar: bool) -> None:
+    if sys.platform == "win32":
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _RUNKEY, 0, winreg.KEY_SET_VALUE) as k:
+            if ligar:
+                winreg.SetValueEx(k, APP, 0, winreg.REG_SZ, comando_inicio())
+            else:
+                try:
+                    winreg.DeleteValue(k, APP)
+                except OSError:
+                    pass
+    elif sys.platform.startswith("linux"):
+        if ligar:
+            _DESKTOP.parent.mkdir(parents=True, exist_ok=True)
+            _DESKTOP.write_text(f"[Desktop Entry]\nType=Application\nName={APP}\n"
+                                f"Exec={comando_inicio()}\n", encoding="utf-8")
+        else:
+            _DESKTOP.unlink(missing_ok=True)
+
+
+def instancia_unica() -> Optional[socket.socket]:
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        s.bind(("127.0.0.1", PORTA_INSTANCIA))
+        s.listen(1)
+        return s
+    except OSError:
+        return None
+
+
+# --------------------------------------------------------------------------
+# Interface grafica
+# --------------------------------------------------------------------------
+def abrir_pasta(caminho: str) -> None:
+    pasta = str(Path(caminho).parent)
+    try:
+        if sys.platform == "win32":
+            os.startfile(pasta)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", pasta])
+        else:
+            subprocess.Popen(["xdg-open", pasta])
+    except Exception:
+        pass
+
+
+def executar_gui(cfg: dict, minimizado: bool) -> int:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, scrolledtext, ttk
+
+    fila: "queue.Queue" = queue.Queue()
+    mon = Monitor(cfg, lambda tipo, **d: fila.put((tipo, d)))
+
+    root = tk.Tk()
+    root.title(f"{APP} {VERSAO}")
+    root.geometry("900x580")
+    root.minsize(760, 480)
+
+    CORES = {"ok": "#166534", "pausa": "#92400e", "alerta": "#991b1b"}
+
+    # ---- cabecalho ----
+    topo = tk.Frame(root, bg=CORES["ok"])
+    topo.pack(fill="x")
+    lbl_t = tk.Label(topo, text="Iniciando...", font=("Segoe UI", 18, "bold"),
+                     fg="white", bg=CORES["ok"], anchor="w", padx=16, pady=(10))
+    lbl_t.pack(fill="x")
+    lbl_s = tk.Label(topo, text="", font=("Segoe UI", 10), fg="#e5e7eb",
+                     bg=CORES["ok"], anchor="w", padx=16)
+    lbl_s.pack(fill="x", pady=(0, 10))
+
+    estado = {"analisados": 0, "hora": "--:--:--"}
+
+    def pintar() -> None:
+        pend = len(arvore.get_children())
+        if pend:
+            cor, t = "alerta", f"Atenção: {pend} arquivo(s) suspeito(s) aguardando decisão"
+        elif mon.pausado:
+            cor, t = "pausa", "Proteção pausada"
+        else:
+            cor, t = "ok", "Protegido"
+        for w in (topo, lbl_t, lbl_s):
+            w.configure(bg=CORES[cor])
+        lbl_t.configure(text=t)
+        lbl_s.configure(text=f"Última checagem: {estado['hora']}  |  "
+                             f"Arquivos analisados no último ciclo: {estado['analisados']}  |  "
+                             f"Checagem a cada {int(cfg['rapido'])}s")
+
+    # ---- barra de botoes ----
+    barra = ttk.Frame(root, padding=(10, 8))
+    barra.pack(fill="x")
+
+    def alternar_pausa() -> None:
+        mon.pausado = not mon.pausado
+        btn_pausa.configure(text="Retomar" if mon.pausado else "Pausar")
+        mon.log("Proteção pausada pelo usuario." if mon.pausado else "Proteção retomada.")
+        mon.acordar.set()
+        pintar()
+
+    def varrer_agora() -> None:
+        mon.varredura_completa()
+        mon.log("Varredura completa solicitada.")
+
+    def escanear_caminho() -> None:
+        alvo = filedialog.askdirectory(title="Escolha uma pasta para analisar")
+        if not alvo:
+            return
+        def tarefa() -> None:
+            mon.log(f"Análise manual: {alvo}")
+            n, s = mon.analisar_lista(
+                (Path(d) / f for d, _, fs in os.walk(alvo) for f in fs), marcar_vistos=False)
+            mon.log(f"Análise manual concluída: {n} arquivos, {s} suspeitos.")
+        threading.Thread(target=tarefa, daemon=True).start()
+
+    def criar_teste() -> None:
+        pasta = Path(cfg["pastas"][0]).expanduser()
+        try:
+            pasta.mkdir(parents=True, exist_ok=True)
+            arq = pasta / "foto_teste.jpg.exe"
+            arq.write_text("Arquivo de teste do Cerberus. Totalmente inofensivo.", encoding="utf-8")
+        except OSError as e:
+            messagebox.showerror(APP, f"Não consegui criar o arquivo de teste:\n{e}")
+            return
+        mon.log(f"Arquivo de teste criado: {arq}")
+        messagebox.showinfo(APP, "Arquivo de teste inofensivo criado.\n"
+                                 "Ele deve ser detectado em até ~30 segundos.")
+        root.after(4000, mon.acordar.set)
+
+    btn_pausa = ttk.Button(barra, text="Pausar", command=alternar_pausa)
+    btn_pausa.pack(side="left")
+    ttk.Button(barra, text="Varredura completa", command=varrer_agora).pack(side="left", padx=6)
+    ttk.Button(barra, text="Analisar pasta...", command=escanear_caminho).pack(side="left")
+    ttk.Button(barra, text="Testar detecção", command=criar_teste).pack(side="right")
+
+    # ---- abas ----
+    abas = ttk.Notebook(root)
+    abas.pack(fill="both", expand=True, padx=10, pady=(0, 10))
+
+    # Aba ameacas
+    aba1 = ttk.Frame(abas, padding=6)
+    abas.add(aba1, text="Ameaças")
+    arvore = ttk.Treeview(aba1, columns=("hora", "nivel", "arquivo", "motivo"),
+                          show="headings", selectmode="extended")
+    for col, txt, w in (("hora", "Hora", 70), ("nivel", "Nivel", 70),
+                        ("arquivo", "Arquivo", 380), ("motivo", "Motivo", 300)):
+        arvore.heading(col, text=txt)
+        arvore.column(col, width=w, anchor="w")
+    arvore.tag_configure("ALTO", background="#fecaca")
+    arvore.tag_configure("MEDIO", background="#fed7aa")
+    sb = ttk.Scrollbar(aba1, orient="vertical", command=arvore.yview)
+    arvore.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    arvore.pack(fill="both", expand=True)
+    info: dict = {}
+
+    def selecionados() -> List[str]:
+        return list(arvore.selection())
+
+    def acao_quarentena(iids: Optional[List[str]] = None) -> None:
+        iids = iids if iids is not None else selecionados()
+        for iid in iids:
+            d = info.get(iid)
+            if not d:
+                continue
+            try:
+                quarentenar(d["caminho"], d["motivos"])
+                mon.log(f"Movido para quarentena: {d['caminho']}")
+                arvore.delete(iid)
+            except OSError as e:
+                messagebox.showerror(APP, f"Não consegui mover:\n{d['caminho']}\n\n{e}")
+        atualizar_quarentena()
+        pintar()
+
+    def acao_ignorar() -> None:
+        for iid in selecionados():
+            d = info.get(iid)
+            if d:
+                cfg["ignorados"].append(d["caminho"])
+                mon.log(f"Ignorado (marcado como seguro): {d['caminho']}")
+                arvore.delete(iid)
+        salvar_config(cfg)
+        pintar()
+
+    def acao_detalhes(_e=None) -> None:
+        sel = selecionados()
+        if sel and sel[0] in info:
+            d = info[sel[0]]
+            messagebox.showinfo(APP, d["caminho"] + "\n\n" + "\n".join(d["motivos"]) +
+                                "\n\nDica: se tiver duvida, envie o arquivo para virustotal.com "
+                                "antes de apagar.")
+
+    arvore.bind("<Double-1>", acao_detalhes)
+    b1 = ttk.Frame(aba1)
+    b1.pack(fill="x", pady=(6, 0))
+    ttk.Button(b1, text="Mover para quarentena", command=acao_quarentena).pack(side="left")
+    ttk.Button(b1, text="Marcar como seguro", command=acao_ignorar).pack(side="left", padx=6)
+    ttk.Button(b1, text="Ver detalhes", command=acao_detalhes).pack(side="left")
+    ttk.Button(b1, text="Abrir pasta", command=lambda: [abrir_pasta(info[i]["caminho"])
+                                                       for i in selecionados()[:1] if i in info]
+               ).pack(side="left", padx=6)
+
+    # Aba quarentena
+    aba2 = ttk.Frame(abas, padding=6)
+    abas.add(aba2, text="Quarentena")
+    qarv = ttk.Treeview(aba2, columns=("data", "original", "motivo"), show="headings",
+                        selectmode="extended")
+    for col, txt, w in (("data", "Data", 130), ("original", "Local original", 420),
+                        ("motivo", "Motivo", 260)):
+        qarv.heading(col, text=txt)
+        qarv.column(col, width=w, anchor="w")
+    qarv.pack(fill="both", expand=True)
+
+    def atualizar_quarentena() -> None:
+        qarv.delete(*qarv.get_children())
+        for m in listar_quarentena():
+            qarv.insert("", "end", iid=m["id"],
+                        values=(m["data"], m["original"], (m["motivos"] or [""])[0]))
+
+    def q_restaurar() -> None:
+        for qid in qarv.selection():
+            try:
+                destino = restaurar(qid)
+                mon.log(f"Restaurado da quarentena: {destino}")
+                cfg["ignorados"].append(str(destino))
+            except (OSError, KeyError, ValueError) as e:
+                messagebox.showerror(APP, f"Não consegui restaurar:\n{e}")
+        salvar_config(cfg)
+        atualizar_quarentena()
+
+    def q_excluir() -> None:
+        sel = qarv.selection()
+        if sel and messagebox.askyesno(APP, f"Excluir {len(sel)} arquivo(s) definitivamente?"):
+            for qid in sel:
+                excluir_quarentena(qid)
+                mon.log(f"Excluido da quarentena: {qid}")
+            atualizar_quarentena()
+
+    b2 = ttk.Frame(aba2)
+    b2.pack(fill="x", pady=(6, 0))
+    ttk.Button(b2, text="Restaurar", command=q_restaurar).pack(side="left")
+    ttk.Button(b2, text="Excluir definitivamente", command=q_excluir).pack(side="left", padx=6)
+
+    # Aba configuracoes
+    aba3 = ttk.Frame(abas, padding=10)
+    abas.add(aba3, text="Configurações")
+    ttk.Label(aba3, text="Pastas vigiadas:").grid(row=0, column=0, sticky="w")
+    lista = tk.Listbox(aba3, height=6)
+    lista.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=4)
+    for p in cfg["pastas"]:
+        lista.insert("end", p)
+    aba3.columnconfigure(0, weight=1)
+    aba3.rowconfigure(1, weight=1)
+
+    def add_pasta() -> None:
+        p = filedialog.askdirectory(title="Pasta para vigiar")
+        if p and p not in cfg["pastas"]:
+            cfg["pastas"].append(p)
+            lista.insert("end", p)
+            salvar_config(cfg)
+            mon.varredura_completa()
+
+    def rem_pasta() -> None:
+        for i in reversed(lista.curselection()):
+            cfg["pastas"].pop(i)
+            lista.delete(i)
+        salvar_config(cfg)
+
+    bp = ttk.Frame(aba3)
+    bp.grid(row=2, column=0, sticky="w")
+    ttk.Button(bp, text="Adicionar pasta", command=add_pasta).pack(side="left")
+    ttk.Button(bp, text="Remover selecionada", command=rem_pasta).pack(side="left", padx=6)
+
+    v_rapido = tk.IntVar(value=int(cfg["rapido"]))
+    v_comp = tk.IntVar(value=int(cfg["completa_min"]))
+    v_popup = tk.BooleanVar(value=bool(cfg["popup"]))
+    v_auto = tk.BooleanVar(value=autostart_ativo())
+    v_hash = tk.StringVar(value=cfg.get("hashes", ""))
+
+    f = ttk.Frame(aba3)
+    f.grid(row=3, column=0, sticky="w", pady=10)
+    ttk.Label(f, text="Checar arquivos novos a cada (segundos):").grid(row=0, column=0, sticky="w")
+    ttk.Spinbox(f, from_=10, to=3600, width=6, textvariable=v_rapido).grid(row=0, column=1, padx=6)
+    ttk.Label(f, text="Varredura completa a cada (minutos):").grid(row=1, column=0, sticky="w")
+    ttk.Spinbox(f, from_=5, to=1440, width=6, textvariable=v_comp).grid(row=1, column=1, padx=6)
+    ttk.Label(f, text="Lista de hashes de malware (.txt, opcional):").grid(row=2, column=0, sticky="w")
+    ttk.Entry(f, width=34, textvariable=v_hash).grid(row=2, column=1, columnspan=2, padx=6)
+    ttk.Checkbutton(f, text="Perguntar o que fazer ao achar algo grave",
+                    variable=v_popup).grid(row=3, column=0, sticky="w", pady=(6, 0))
+    if AUTOSTART_SUPORTADO:
+        ttk.Checkbutton(f, text="Iniciar o Cerberus junto com o computador",
+                        variable=v_auto).grid(row=4, column=0, sticky="w")
+
+    def aplicar() -> None:
+        try:
+            cfg["rapido"] = max(10, int(v_rapido.get()))
+            cfg["completa_min"] = max(5, int(v_comp.get()))
+        except (tk.TclError, ValueError):
+            messagebox.showerror(APP, "Valores inválidos.")
+            return
+        cfg["popup"] = bool(v_popup.get())
+        cfg["hashes"] = v_hash.get().strip()
+        salvar_config(cfg)
+        mon.recarregar_hashes()
+        if AUTOSTART_SUPORTADO:
+            try:
+                definir_autostart(bool(v_auto.get()))
+            except OSError as e:
+                messagebox.showerror(APP, f"Não consegui alterar a inicialização:\n{e}")
+        mon.acordar.set()
+        pintar()
+        messagebox.showinfo(APP, "Configurações salvas.")
+
+    ttk.Button(aba3, text="Salvar", command=aplicar).grid(row=4, column=0, sticky="w")
+
+    # Aba registro
+    aba4 = ttk.Frame(abas, padding=6)
+    abas.add(aba4, text="Registro")
+    caixa = scrolledtext.ScrolledText(aba4, state="disabled", font=("Consolas", 9))
+    caixa.pack(fill="both", expand=True)
+
+    def escrever_log(msg: str) -> None:
+        caixa.configure(state="normal")
+        caixa.insert("end", msg + "\n")
+        caixa.see("end")
+        caixa.configure(state="disabled")
+
+    # ---- processamento dos eventos da thread de fundo ----
+    graves: List[str] = []
+    contador = [0]
+
+    def processar() -> None:
+        novos = False
+        try:
+            while True:
+                tipo, d = fila.get_nowait()
+                if tipo == "log":
+                    escrever_log(d["msg"])
+                elif tipo == "achado":
+                    contador[0] += 1
+                    iid = f"a{contador[0]}"
+                    info[iid] = d
+                    arvore.insert("", 0, iid=iid, tags=(d["nivel"],),
+                                  values=(f"{datetime.now():%H:%M:%S}", d["nivel"], d["caminho"],
+                                          d["motivos"][0].split(": ", 1)[-1]))
+                    novos = True
+                    if d["nivel"] == "ALTO":
+                        graves.append(iid)
+                    notificar("Cerberus: arquivo suspeito", Path(d["caminho"]).name)
+                elif tipo == "ciclo":
+                    estado["analisados"] = d["analisados"]
+                    estado["hora"] = d["hora"]
+                elif tipo == "abrir":
+                    root.deiconify()
+                    root.state("normal")
+                    root.lift()
+                elif tipo == "sair":
+                    encerrar()
+                    return
+        except queue.Empty:
+            pass
+        pintar()
+        if novos:
+            abas.select(aba1)
+        if graves and cfg.get("popup", True):
+            pendentes = [i for i in graves if i in info and arvore.exists(i)]
+            graves.clear()
+            if pendentes:
+                root.deiconify()
+                root.lift()
+                nomes = "\n".join("  - " + Path(info[i]["caminho"]).name for i in pendentes[:6])
+                if len(pendentes) > 6:
+                    nomes += f"\n  ... e mais {len(pendentes) - 6}"
+                if messagebox.askyesno(APP, f"{len(pendentes)} arquivo(s) de ALTO risco detectado(s):\n\n"
+                                            f"{nomes}\n\nMover para a quarentena agora?"):
+                    acao_quarentena(pendentes)
+        root.after(400, processar)
+
+    bandeja: dict = {"icone": None}
+
+    def iniciar_bandeja() -> None:
+        """Icone ao lado do relogio (opcional: precisa de pystray + pillow)."""
+        try:
+            import pystray
+            from PIL import Image, ImageDraw
+            img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            d = ImageDraw.Draw(img)
+            d.ellipse((2, 2, 62, 62), fill=(22, 101, 52, 255))
+            d.polygon([(32, 12), (49, 20), (47, 41), (32, 54), (17, 41), (15, 20)],
+                      fill=(255, 255, 255, 255))
+            menu = pystray.Menu(
+                pystray.MenuItem("Abrir Cerberus", lambda *a: fila.put(("abrir", {})), default=True),
+                pystray.MenuItem("Sair (desligar proteção)", lambda *a: fila.put(("sair", {}))),
+            )
+            ic = pystray.Icon("cerberus", img, f"{APP} - protegendo", menu)
+            ic.run_detached()
+            bandeja["icone"] = ic
+        except Exception:
+            bandeja["icone"] = None
+
+    def encerrar() -> None:
+        mon.parar()
+        try:
+            if bandeja["icone"]:
+                bandeja["icone"].stop()
+        except Exception:
+            pass
+        root.destroy()
+
+    def fechar() -> None:
+        if bandeja["icone"]:
+            root.withdraw()   # continua protegendo em segundo plano
+            try:
+                bandeja["icone"].notify("O Cerberus continua protegendo em segundo plano.\n"
+                                        "Para sair de vez, use o ícone ao lado do relógio.", APP)
+            except Exception:
+                pass
+        elif messagebox.askyesno(APP, "Fechar o Cerberus?\nA proteção será interrompida.\n\n"
+                                      "(Para manter protegido, use o botão de minimizar.)"):
+            encerrar()
+
+    root.protocol("WM_DELETE_WINDOW", fechar)
+    atualizar_quarentena()
+    pintar()
+    mon.iniciar()
+    iniciar_bandeja()
+    root.after(400, processar)
+    if minimizado:
+        root.after(200, root.withdraw if bandeja["icone"] else root.iconify)
+
+    def primeira_vez() -> None:
+        if AUTOSTART_SUPORTADO and cfg.get("primeira_vez", True) and not minimizado:
+            cfg["primeira_vez"] = False
+            salvar_config(cfg)
+            if messagebox.askyesno(APP, "Bem-vindo ao Cerberus!\n\n"
+                                        "Quer que ele inicie junto com o computador para "
+                                        "você ficar sempre protegido?"):
+                try:
+                    definir_autostart(True)
+                    v_auto.set(True)
+                except OSError:
+                    pass
+
+    root.after(900, primeira_vez)
+    root.mainloop()
+    return 0
+
+
+# --------------------------------------------------------------------------
+# Modo terminal
+# --------------------------------------------------------------------------
+def executar_terminal(cfg: dict) -> int:
+    def emitir(tipo: str, **d) -> None:
+        if tipo == "log":
+            dizer(d["msg"], flush=True)
+        elif tipo == "achado":
+            notificar("Cerberus: arquivo suspeito", Path(d["caminho"]).name)
+
+    mon = Monitor(cfg, emitir)
+    mon.iniciar()
+    try:
+        while True:
+            time.sleep(1)
+    except KeyboardInterrupt:
+        mon.parar()
+        dizer("Encerrado.")
+    return 0
+
+
+def escanear_uma_vez(alvo: str, cfg: dict) -> int:
+    raiz = Path(alvo).expanduser()
+    if not raiz.exists():
+        dizer(f"Caminho não encontrado: {raiz}")
+        return 1
+    mon = Monitor(cfg, lambda tipo, **d: dizer(d["msg"]) if tipo == "log" else None)
+    mon.recarregar_hashes()
+    arqs = [raiz] if raiz.is_file() else (Path(d) / n for d, _, ns in os.walk(raiz) for n in ns)
+    n, s = mon.analisar_lista(arqs, marcar_vistos=False)
+    dizer(f"\nAnalisados: {n} | Suspeitos: {s}")
+    return 2 if s else 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="Cerberus - vigia de arquivos suspeitos")
+    ap.add_argument("--minimizado", action="store_true", help="abre a janela minimizada")
+    ap.add_argument("--sem-janela", action="store_true", help="roda apenas no terminal")
+    ap.add_argument("--escanear", metavar="CAMINHO", help="analisa um caminho e sai")
+    ap.add_argument("--pasta", action="append", help="pasta a vigiar (pode repetir)")
+    ap.add_argument("--rapido", type=float, help="segundos entre checagens")
+    args = ap.parse_args()
+
+    for fluxo in (sys.stdout, sys.stderr):
+        try:
+            fluxo.reconfigure(errors="replace")  # type: ignore[union-attr]
+        except Exception:
+            pass
+
+    cfg = carregar_config()
+    if args.pasta:
+        cfg["pastas"] = args.pasta
+    if args.rapido:
+        cfg["rapido"] = args.rapido
+
+    if args.escanear:
+        return escanear_uma_vez(args.escanear, cfg)
+
+    trava = instancia_unica()
+    if trava is None:
+        dizer("O Cerberus já está em execução.")
+        try:
+            import tkinter as _tk
+            from tkinter import messagebox as _mb
+            _r = _tk.Tk()
+            _r.withdraw()
+            _mb.showinfo(APP, "O Cerberus já está em execução.\nProcure o ícone na barra de tarefas.")
+        except Exception:
+            pass
+        return 0
+
+    if not args.sem_janela:
+        try:
+            import tkinter  # noqa: F401
+        except ImportError:
+            dizer("Interface gráfica indisponível (tkinter ausente). Usando o modo terminal.\n"
+                  "No Linux: sudo apt install python3-tk")
+            args.sem_janela = True
+    if args.sem_janela:
+        return executar_terminal(cfg)
+    return executar_gui(cfg, args.minimizado)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
