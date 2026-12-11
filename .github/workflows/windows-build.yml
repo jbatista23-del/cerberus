@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     paths:
-      - "windows/Cerberus-Windows-Build.zip"
+      - "windows/**"
       - ".github/workflows/windows-build.yml"
 
 permissions:
@@ -23,19 +23,18 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Extract Cerberus project
+      - name: Prepare Cerberus project
         shell: pwsh
         run: |
           $archive = "windows/Cerberus-Windows-Build.zip"
-          if (!(Test-Path $archive)) {
-            throw "Arquivo $archive não encontrado. Envie o pacote ZIP para a pasta windows do repositório."
+          if (Test-Path $archive) {
+            Expand-Archive -LiteralPath $archive -DestinationPath "windows" -Force
           }
-          Expand-Archive -LiteralPath $archive -DestinationPath "windows" -Force
-          if (!(Test-Path "windows/requirements.txt")) {
-            throw "O ZIP não contém requirements.txt na raiz."
-          }
-          if (!(Test-Path "windows/Cerberus.spec")) {
-            throw "O ZIP não contém Cerberus.spec na raiz."
+          $required = @("app.py", "cerberus_engine.py", "Cerberus.spec", "installer.iss", "requirements.txt")
+          foreach ($file in $required) {
+            if (!(Test-Path "windows/$file")) {
+              throw "Arquivo obrigatório ausente: windows/$file. Envie todos os arquivos do pacote para a pasta windows."
+            }
           }
 
       - name: Install dependencies
