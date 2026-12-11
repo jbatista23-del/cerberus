@@ -22,21 +22,27 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: windows/requirements.txt
 
       - name: Extract Cerberus project
         shell: pwsh
         run: |
-          if (!(Test-Path "windows/Cerberus-Windows-Build.zip")) {
-            throw "Arquivo windows/Cerberus-Windows-Build.zip não encontrado."
+          $archive = "windows/Cerberus-Windows-Build.zip"
+          if (!(Test-Path $archive)) {
+            throw "Arquivo $archive não encontrado. Envie o pacote ZIP para a pasta windows do repositório."
           }
-          Expand-Archive -LiteralPath "windows/Cerberus-Windows-Build.zip" -DestinationPath "windows" -Force
+          Expand-Archive -LiteralPath $archive -DestinationPath "windows" -Force
+          if (!(Test-Path "windows/requirements.txt")) {
+            throw "O ZIP não contém requirements.txt na raiz."
+          }
+          if (!(Test-Path "windows/Cerberus.spec")) {
+            throw "O ZIP não contém Cerberus.spec na raiz."
+          }
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
         working-directory: windows
 
       - name: Build standalone executable
@@ -54,11 +60,12 @@ jobs:
       - name: Verify installer
         shell: pwsh
         run: |
-          $installer = "windows/installer_out/CerberusSetup.exe"
+          $installer = "installer_out/CerberusSetup.exe"
           if (!(Test-Path $installer)) { throw "O instalador não foi gerado." }
           $size = (Get-Item $installer).Length
           if ($size -lt 1000000) { throw "O instalador parece incompleto ($size bytes)." }
           Write-Host "Instalador gerado: $size bytes"
+        working-directory: windows
 
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
